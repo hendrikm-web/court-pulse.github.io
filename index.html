@@ -22,6 +22,8 @@
   <!-- Firebase App & Auth SDK (Compat für zuverlässigen Single-File-Betrieb) -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <!-- html2pdf.js für direkten PDF-Download ohne Pop-up- oder Druckdialog-Probleme -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
   <style>
     @media print {
       .no-print { display: none !important; }
@@ -349,10 +351,9 @@
       <div id="trackerInputPanel" class="court-card p-4 sm:p-5 space-y-4 no-print">
         <!-- Aufschlag-Status & direkte Aufschlag-Aktionen -->
         <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-          <div class="flex items-center gap-1.5">
-            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">Aufschlag:</span>
-            <button type="button" data-serve="1st" class="serve-opt-btn seg-pill-active px-3 py-1.5 rounded-lg text-xs font-extrabold border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 transition cursor-pointer">1. Aufschlag</button>
-            <button type="button" data-serve="2nd" class="serve-opt-btn px-3 py-1.5 rounded-lg text-xs font-extrabold border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 transition cursor-pointer">2. Aufschlag</button>
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Aufschlag:</span>
+            <span id="activeServeStatusBadge" class="px-3 py-1 rounded-lg text-xs font-extrabold bg-emerald-700 text-white shadow-xs">1. Aufschlag</span>
           </div>
 
           <div class="flex flex-wrap items-center gap-1.5">
@@ -413,8 +414,8 @@
           <button id="exportJsonBtn" type="button" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs font-bold transition cursor-pointer">
             💾 JSON Export
           </button>
-          <button id="printReportBtn" type="button" onclick="window.print()" class="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-emerald-700 hover:opacity-90 text-white text-xs font-bold transition cursor-pointer">
-            🖨️ Drucken / PDF
+          <button id="printReportBtn" type="button" class="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-emerald-700 hover:opacity-90 text-white text-xs font-bold transition cursor-pointer">
+            🖨️ PDF-Report erstellen
           </button>
         </div>
       </div>
@@ -740,6 +741,9 @@
     }
 
     function createEmptyMatch(overrides = {}) {
+      const initialSrv = typeof overrides.initialServer === 'number'
+        ? overrides.initialServer
+        : (typeof overrides.server === 'number' ? overrides.server : 0);
       return {
         id: overrides.id || generateId('match'),
         liveShareId: overrides.liveShareId || generateId('cp_live'),
@@ -753,7 +757,8 @@
           { name: 'Spieler 1', hand: 'Rechtshänder', rating: '' },
           { name: 'Spieler 2', hand: 'Rechtshänder', rating: '' }
         ],
-        server: typeof overrides.server === 'number' ? overrides.server : 0,
+        initialServer: initialSrv,
+        server: typeof overrides.server === 'number' ? overrides.server : initialSrv,
         points: Array.isArray(overrides.points) ? overrides.points : [],
         notes: Array.isArray(overrides.notes) ? overrides.notes : [],
         score: overrides.score || null,
@@ -770,7 +775,10 @@
       let isMatchTiebreak = false;
       let setsWon0 = 0;
       let setsWon1 = 0;
-      let server = typeof match.initialServer === 'number' ? match.initialServer : (typeof match.server === 'number' ? match.server : 0);
+      const pts = Array.isArray(match.points) ? match.points : [];
+      let server = typeof match.initialServer === 'number'
+        ? match.initialServer
+        : (pts.length > 0 && typeof pts[0].server === 'number' ? pts[0].server : (typeof match.server === 'number' ? match.server : 0));
 
       const useMatchTb = String(match.format || '').includes('Match-TB');
       const shortSet = String(match.format || '').includes('Kurzsatz');
@@ -779,16 +787,19 @@
 
       const pointSnapshots = [];
 
-      const pts = Array.isArray(match.points) ? match.points : [];
       for (let i = 0; i < pts.length; i++) {
         const pt = pts[i];
         const winner = pt.winner === 1 ? 1 : 0;
+        const pointServer = typeof pt.server === 'number' ? (pt.server === 1 ? 1 : 0) : server;
+        server = pointServer;
 
+        const isBp = !isTiebreak && !isMatchTiebreak && isBreakPointState(g0, g1, pointServer);
         pointSnapshots.push({
           setNumber: curSetIdx + 1,
           gamesText: `${sets[curSetIdx].p0}:${sets[curSetIdx].p1}`,
           pointsText: formatGamePoints(g0, g1, isTiebreak || isMatchTiebreak),
-          isBreakPoint: !isTiebreak && !isMatchTiebreak && isBreakPointState(g0, g1, server)
+          server: pointServer,
+          isBreakPoint: isBp
         });
 
         if (winner === 0) g0++;
@@ -797,12 +808,16 @@
         if (isMatchTiebreak) {
           sets[curSetIdx].p0 = g0;
           sets[curSetIdx].p1 = g1;
+          const totalMtbPts = g0 + g1;
           if ((g0 >= 10 || g1 >= 10) && Math.abs(g0 - g1) >= 2) {
             if (g0 > g1) setsWon0++; else setsWon1++;
             g0 = 0; g1 = 0;
             isMatchTiebreak = false;
+          } else if (totalMtbPts % 2 === 1) {
+            server = 1 - server;
           }
         } else if (isTiebreak) {
+          const totalTbPts = g0 + g1;
           if ((g0 >= 7 || g1 >= 7) && Math.abs(g0 - g1) >= 2) {
             sets[curSetIdx].tb0 = g0;
             sets[curSetIdx].tb1 = g1;
@@ -823,6 +838,8 @@
                 isMatchTiebreak = true;
               }
             }
+          } else if (totalTbPts % 2 === 1) {
+            server = 1 - server;
           }
         } else {
           if ((g0 >= 4 || g1 >= 4) && Math.abs(g0 - g1) >= 2) {
@@ -926,6 +943,8 @@
       m._snapshots = computed.snapshots;
       if (m.points.length > 0) {
         m.server = computed.currentServer;
+      } else if (typeof m.initialServer === 'number') {
+        m.server = m.initialServer;
       }
       return m;
     }
@@ -1047,6 +1066,8 @@
     }
 
     // =========================================================================
+    // 4. CLOUD-DATENBANK (FIREBASE REALTIME DB REST API MIT TOKEN-REFRESH)
+    // =========================================================================
     async function getValidIdToken(forceRefresh = false) {
       if (firebaseAuth && firebaseAuth.currentUser) {
         try {
@@ -1079,7 +1100,6 @@
 
       const res = await fetch(url, fetchOpts);
 
-      // Falls das Token nach 60 Min. auf dem Platz abgelaufen ist: 1x erneuern & wiederholen
       if (res.status === 401 && allowTokenRetry && firebaseAuth && firebaseAuth.currentUser) {
         token = await getValidIdToken(true);
         if (token) {
@@ -1142,7 +1162,6 @@
         return;
       }
 
-      // Kurzes Debouncing (250 ms) verhindert Race Conditions bei schnellen Doppeltaps
       if (pendingLiveSyncTimers.has(cleanMatch.id)) {
         clearTimeout(pendingLiveSyncTimers.get(cleanMatch.id));
       }
@@ -1433,7 +1452,9 @@
           netFE: [0, 0]
         },
         bpOpportunities: [0, 0],
-        bpConverted: [0, 0]
+        bpConverted: [0, 0],
+        bpSaved: [0, 0],
+        aggressiveMargin: [0, 0]
       };
 
       const snapshots = match._snapshots || recomputeScoreFromPoints(match).snapshots;
@@ -1441,8 +1462,8 @@
       match.points.forEach((pt, idx) => {
         const w = pt.winner === 1 ? 1 : 0;
         const l = 1 - w;
-        const srv = pt.server === 1 ? 1 : 0;
         const snap = snapshots[idx];
+        const srv = snap && typeof snap.server === 'number' ? snap.server : (pt.server === 1 ? 1 : 0);
 
         st.ptsWon[w]++;
 
@@ -1451,11 +1472,14 @@
           st.bpOpportunities[returner]++;
           if (w === returner) {
             st.bpConverted[returner]++;
+          } else {
+            st.bpSaved[srv]++;
           }
         }
 
         if (pt.category === 'DoubleFault' || pt.shot === 'Doppelfehler') {
           st.doubleFaults[srv]++;
+          st.ue[srv]++;
           st.secondServeTotal[srv]++;
         } else if (pt.serveNum === '1st') {
           st.firstServeTotal[srv]++;
@@ -1497,13 +1521,24 @@
           st.fe[l]++;
           if (shot.includes('Vorhand')) st.shots.fhFE[l]++;
           else if (shot.includes('Rückhand')) st.shots.bhFE[l]++;
-          else if (shot.includes('Volley') || shot.includes('Netz')) { st.shots.volFE[l]++; st.shots.netFE[l]++; }
-          else if (shot.includes('Passierball') || shot.includes('Stopp')) { st.shots.passFE[l]++; st.shots.netFE[l]++; }
+          else if (shot.includes('Volley') || shot.includes('Netz')) st.shots.volFE[l]++;
+          else if (shot.includes('Passierball') || shot.includes('Stopp')) st.shots.passFE[l]++;
           else if (shot.includes('Return')) st.shots.retFE[l]++;
         }
       });
 
+      st.aggressiveMargin = [
+        st.winners[0] + st.fe[1] - st.ue[0],
+        st.winners[1] + st.fe[0] - st.ue[1]
+      ];
+
       return st;
+    }
+
+    function formatSignedNumber(val) {
+      const n = Number(val) || 0;
+      if (n > 0) return `+${n}`;
+      return String(n);
     }
 
     function clampScore(val, min = 1.0, max = 10.0) {
@@ -1641,9 +1676,16 @@
         pts1El.textContent = parts[1] || '0';
       }
 
-      document.querySelectorAll('.serve-opt-btn').forEach(btn => {
-        btn.classList.toggle('seg-pill-active', btn.dataset.serve === state.selectedServe);
-      });
+      const serveBadge = document.getElementById('activeServeStatusBadge');
+      if (serveBadge) {
+        if (state.selectedServe === '1st') {
+          serveBadge.textContent = '1. Aufschlag';
+          serveBadge.className = 'px-3 py-1 rounded-lg text-xs font-extrabold bg-emerald-700 text-white shadow-xs';
+        } else {
+          serveBadge.textContent = '2. Aufschlag';
+          serveBadge.className = 'px-3 py-1 rounded-lg text-xs font-extrabold bg-amber-600 text-white shadow-xs';
+        }
+      }
 
       const faultBtn = document.getElementById('quickServeFaultBtn');
       if (faultBtn) {
@@ -1808,7 +1850,6 @@
       `;
     }
 
-    // Aufklappbare Tree-View-Kategorie (Winner / Unforced Errors / Forced Errors)
     function renderShotTreeCategory({ title, icon, total0, total1, accentClass, childrenRows, openByDefault = true }) {
       const n0 = Math.max(0, Number(total0) || 0);
       const n1 = Math.max(0, Number(total1) || 0);
@@ -1852,7 +1893,6 @@
       `;
     }
 
-    // 5-Achsen Spider-Web (Gesamt, Aufschlag, Vorhand, Netzspiel, Rückhand)
     function renderSpiderWebSvg(ratings, p0Name, p1Name) {
       const axes = [
         { key: 'overall', label: 'Gesamt' },
@@ -1951,7 +1991,6 @@
       const p0Name = m.players[0]?.name || 'Spieler 1';
       const p1Name = m.players[1]?.name || 'Spieler 2';
 
-      // Kopfzeile der Analyse
       const titleEl = document.getElementById('analyseTitle');
       const metaEl = document.getElementById('analyseMeta');
       const leg0 = document.getElementById('radarLegendP0');
@@ -1964,7 +2003,6 @@
       if (leg0) leg0.textContent = p0Name;
       if (leg1) leg1.textContent = p1Name;
 
-      // Spider-Web + kompakte Wertetabelle
       const categories = [
         { key: 'overall', label: 'Gesamt-Performance', icon: '🏆' },
         { key: 'serve', label: 'Aufschlag', icon: '🎾' },
@@ -2011,19 +2049,29 @@
       const bpPct0 = st.bpOpportunities[0] > 0 ? Math.round((st.bpConverted[0] / st.bpOpportunities[0]) * 100) : 0;
       const bpPct1 = st.bpOpportunities[1] > 0 ? Math.round((st.bpConverted[1] / st.bpOpportunities[1]) * 100) : 0;
 
+      const bpSavedPct0 = st.bpOpportunities[1] > 0 ? Math.round((st.bpSaved[0] / st.bpOpportunities[1]) * 100) : 0;
+      const bpSavedPct1 = st.bpOpportunities[0] > 0 ? Math.round((st.bpSaved[1] / st.bpOpportunities[0]) * 100) : 0;
+
+      const am0 = st.aggressiveMargin[0];
+      const am1 = st.aggressiveMargin[1];
+      const amShift = Math.max(0, -Math.min(am0, am1)) + 5;
+      const amBar0 = Math.max(0, am0 + amShift);
+      const amBar1 = Math.max(0, am1 + amShift);
+
       document.getElementById('analyseStatsContainer').innerHTML = [
         renderStatComparisonRow('Punkte gewonnen Gesamt', st.ptsWon[0], st.ptsWon[1], undefined, undefined, Math.max(1, st.totalPoints)),
+        renderStatComparisonRow('Aggressive Margin (W + gegn. FE − UE)', amBar0, amBar1, formatSignedNumber(am0), formatSignedNumber(am1)),
         renderStatComparisonRow('1. Aufschlag im Feld %', s1Pct0, s1Pct1, `${s1Pct0}%`, `${s1Pct1}%`, 100),
         renderStatComparisonRow('Punkte gewonnen 1. Aufschlag', s1WonPct0, s1WonPct1, `${s1WonPct0}% (${st.firstServeWon[0]}/${st.firstServeIn[0]})`, `${s1WonPct1}% (${st.firstServeWon[1]}/${st.firstServeIn[1]})`, 100),
         renderStatComparisonRow('Punkte gewonnen 2. Aufschlag', s2WonPct0, s2WonPct1, `${s2WonPct0}% (${st.secondServeWon[0]}/${st.secondServeTotal[0]})`, `${s2WonPct1}% (${st.secondServeWon[1]}/${st.secondServeTotal[1]})`, 100),
         renderStatComparisonRow('Asse / Doppelfehler', st.aces[0], st.aces[1], `${st.aces[0]} / ${st.doubleFaults[0]}`, `${st.aces[1]} / ${st.doubleFaults[1]}`),
         renderStatComparisonRow('Breakbälle genutzt', bpPct0, bpPct1, `${st.bpConverted[0]}/${st.bpOpportunities[0]} (${bpPct0}%)`, `${st.bpConverted[1]}/${st.bpOpportunities[1]} (${bpPct1}%)`, 100),
+        renderStatComparisonRow('Breakbälle abgewehrt', bpSavedPct0, bpSavedPct1, `${st.bpSaved[0]}/${st.bpOpportunities[1]} (${bpSavedPct0}%)`, `${st.bpSaved[1]}/${st.bpOpportunities[0]} (${bpSavedPct1}%)`, 100),
         renderStatComparisonRow('Kurze Rallyes (0–4 Schläge)', st.rallyWon['0-4'][0], st.rallyWon['0-4'][1]),
         renderStatComparisonRow('Mittlere Rallyes (5–8 Schläge)', st.rallyWon['5-8'][0], st.rallyWon['5-8'][1]),
         renderStatComparisonRow('Lange Rallyes (9+ Schläge)', st.rallyWon['9+'][0], st.rallyWon['9+'][1])
       ].join('');
 
-      // 3 aufklappbare Tree-View-Kategorien: Winner, Unforced Errors, Forced Errors
       document.getElementById('analyseShotsContainer').innerHTML = [
         renderShotTreeCategory({
           title: 'Winner Gesamt',
@@ -2044,28 +2092,29 @@
           ]
         }),
         renderShotTreeCategory({
-          title: 'Unforced Errors (Leichte Fehler)',
+          title: 'Unforced Errors',
           icon: '❌',
           total0: st.ue[0],
           total1: st.ue[1],
           accentClass: 'text-rose-700 dark:text-rose-400',
-          openByDefault: true,
+          openByDefault: false,
           childrenRows: [
             { label: 'Vorhand UE', v0: st.shots.fhUE[0], v1: st.shots.fhUE[1] },
             { label: 'Rückhand UE', v0: st.shots.bhUE[0], v1: st.shots.bhUE[1] },
             { label: 'Volley UE', v0: st.shots.volUE[0], v1: st.shots.volUE[1] },
             { label: 'Smash UE', v0: st.shots.smashUE[0], v1: st.shots.smashUE[1] },
             { label: 'Stopp / Lob UE', v0: st.shots.stoppUE[0], v1: st.shots.stoppUE[1] },
-            { label: 'Return UE', v0: st.shots.retUE[0], v1: st.shots.retUE[1] }
+            { label: 'Return UE', v0: st.shots.retUE[0], v1: st.shots.retUE[1] },
+            { label: 'Doppelfehler', v0: st.doubleFaults[0], v1: st.doubleFaults[1] }
           ]
         }),
         renderShotTreeCategory({
-          title: 'Forced Errors (Erzwungene Fehler)',
+          title: 'Forced Errors',
           icon: '🔥',
           total0: st.fe[0],
           total1: st.fe[1],
           accentClass: 'text-amber-700 dark:text-amber-400',
-          openByDefault: true,
+          openByDefault: false,
           childrenRows: [
             { label: 'Vorhand FE', v0: st.shots.fhFE[0], v1: st.shots.fhFE[1] },
             { label: 'Rückhand FE', v0: st.shots.bhFE[0], v1: st.shots.bhFE[1] },
@@ -2078,12 +2127,12 @@
 
       const notesEl = document.getElementById('analyseNotesList');
       if (!m.notes || m.notes.length === 0) {
-        notesEl.innerHTML = '<p class="text-slate-400">Keine Coaching-Notizen in diesem Match erfasst.</p>';
+        notesEl.innerHTML = '<p class="text-slate-400">Keine Coaching-Notizen für dieses Match vorhanden.</p>';
       } else {
         notesEl.innerHTML = m.notes.map((n, idx) => `
-          <div class="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-800/60">
-            <span class="font-extrabold text-amber-800 dark:text-amber-300">[N${idx + 1} • nach Punkt #${n.afterPoint}]</span>
-            <p class="text-slate-800 dark:text-slate-200 mt-0.5">${escapeHtml(n.text)}</p>
+          <div class="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/35 border border-amber-300/70 dark:border-amber-800/60">
+            <span class="font-extrabold text-amber-800 dark:text-amber-300">[N${idx + 1} • nach Pkt. #${n.afterPoint}]:</span>
+            <span class="text-slate-800 dark:text-slate-200">${escapeHtml(n.text)}</span>
           </div>
         `).join('');
       }
@@ -2094,14 +2143,14 @@
         pbpEl.innerHTML = '<p class="text-slate-400 font-sans">Noch keine Punkte im Protokoll vorhanden.</p>';
       } else {
         pbpEl.innerHTML = m.points.map((pt, idx) => {
-          const snap = snapshots[idx] || { setNumber: 1, gamesText: '0:0', pointsText: '0:0' };
+          const snap = snapshots[idx] || { setNumber: 1, gamesText: '0:0', pointsText: '0:0', isBreakPoint: false };
           const wName = pt.winner === 0 ? p0Name : p1Name;
           const colorCls = pt.winner === 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-sky-700 dark:text-sky-400';
           return `
             <div class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="text-slate-400">#${idx + 1}</span>
-                <span class="text-slate-500">S${snap.setNumber} (${snap.gamesText} | ${snap.pointsText})</span>
+                <span class="text-slate-500">S${snap.setNumber} (${snap.gamesText} | ${snap.pointsText}${snap.isBreakPoint ? ' BB' : ''})</span>
                 <span class="font-bold ${colorCls} truncate">${escapeHtml(wName)}</span>
               </div>
               <span class="text-slate-600 dark:text-slate-300 shrink-0">${escapeHtml(pt.category)} • ${escapeHtml(pt.shot)}</span>
@@ -2113,398 +2162,590 @@
 
     function renderPlayersSection() {
       const grid = document.getElementById('playersListGrid');
-      const form = document.getElementById('playerProfileForm');
       if (!grid) return;
-
-      if (!state.currentUser) {
-        if (form) form.classList.add('hidden');
-        grid.innerHTML = `
-          <div class="col-span-full p-6 rounded-xl border border-amber-300/80 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/20 text-center space-y-3">
-            <p class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
-              Spielerprofile sind nur für angemeldete Nutzer sichtbar und bearbeitbar.
-            </p>
-            <button type="button" onclick="document.getElementById('openAuthModalBtn').click()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer">
-              Jetzt anmelden
-            </button>
-          </div>
-        `;
-        return;
-      }
-
-      if (form) form.classList.remove('hidden');
       const players = getVisiblePlayers();
-
       if (players.length === 0) {
-        grid.innerHTML = `
-          <div class="col-span-full p-6 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs sm:text-sm text-slate-500">
-            Noch keine Spielerprofile angelegt. Nutze das Formular oben, um dein erstes Profil hinzuzufügen.
-          </div>
-        `;
+        grid.innerHTML = '<p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 col-span-full py-4">Noch keine eigenen Spielerprofile gespeichert.</p>';
         return;
       }
-
       grid.innerHTML = players.map(p => `
-        <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-300/80 dark:border-slate-700 flex flex-col justify-between gap-3">
+        <div class="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-300/80 dark:border-slate-700 p-4 flex flex-col justify-between gap-3">
           <div>
             <div class="flex items-center justify-between gap-2">
               <h3 class="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white truncate">${escapeHtml(p.name)}</h3>
-              ${p.ownerUid ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">Cloud</span>' : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300">Lokal</span>'}
+              <span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 shrink-0">${escapeHtml(p.hand || 'Rechtshänder')}</span>
             </div>
-            <p class="text-xs text-slate-600 dark:text-slate-400 mt-1">${escapeHtml(p.hand)} • ${escapeHtml(p.backhand)}e Rückhand</p>
-            ${p.club ? `<p class="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mt-1">${escapeHtml(p.club)}</p>` : ''}
+            <p class="text-xs text-slate-600 dark:text-slate-400 mt-1">${escapeHtml(p.backhand || 'Beidhändig')} ${p.club ? '• ' + escapeHtml(p.club) : ''}</p>
           </div>
-          <div class="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
-            <button type="button" onclick="window.editPlayerProfile('${escapeHtml(p.id)}')" class="flex-1 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
-              ✏️ Bearbeiten
-            </button>
-            <button type="button" onclick="window.removePlayerProfile('${escapeHtml(p.id)}')" class="py-1.5 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-100 cursor-pointer">
-              🗑️
-            </button>
+          <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+            <button type="button" data-edit-player="${escapeHtml(p.id)}" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 cursor-pointer">Bearbeiten</button>
+            <button type="button" data-del-player="${escapeHtml(p.id)}" class="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-100 cursor-pointer">Löschen</button>
           </div>
         </div>
       `).join('');
+
+      grid.querySelectorAll('[data-edit-player]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const p = getVisiblePlayers().find(x => x.id === btn.dataset.editPlayer);
+          if (!p) return;
+          document.getElementById('editPlayerIdInput').value = p.id;
+          document.getElementById('profileNameInput').value = p.name;
+          document.getElementById('profileHandInput').value = p.hand || 'Rechtshänder';
+          document.getElementById('profileBackhandInput').value = p.backhand || 'Beidhändig';
+          document.getElementById('profileClubInput').value = p.club || '';
+          document.getElementById('savePlayerProfileBtn').textContent = '✓ Änderungen speichern';
+          document.getElementById('cancelEditPlayerBtn').classList.remove('hidden');
+        });
+      });
+
+      grid.querySelectorAll('[data-del-player]').forEach(btn => {
+        btn.addEventListener('click', () => deletePlayerProfile(btn.dataset.delPlayer));
+      });
     }
 
     function renderHistorySection() {
       const list = document.getElementById('matchHistoryList');
-      const importLabel = document.querySelector('#tab-history label');
+      const badge = document.getElementById('archiveCountBadge');
+      const matches = getVisibleMatches();
+      if (badge) badge.textContent = String(matches.length);
       if (!list) return;
 
-      if (!state.currentUser) {
-        if (importLabel) importLabel.classList.add('hidden');
-        list.innerHTML = `
-          <div class="p-6 rounded-xl border border-amber-300/80 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/20 text-center space-y-3">
-            <p class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
-              Das Match-Archiv ist nur für angemeldete Nutzer sichtbar und bearbeitbar.
-            </p>
-            <button type="button" onclick="document.getElementById('openAuthModalBtn').click()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer">
-              Jetzt anmelden
-            </button>
-          </div>
-        `;
+      if (matches.length === 0) {
+        list.innerHTML = '<p class="text-xs sm:text-sm text-slate-500 py-4">Keine gespeicherten Matches vorhanden.</p>';
         return;
       }
 
-      if (importLabel) importLabel.classList.remove('hidden');
-      const visibleMatches = getVisibleMatches();
-      const badge = document.getElementById('archiveCountBadge');
-      if (badge) badge.textContent = String(visibleMatches.length);
-
-      if (visibleMatches.length === 0) {
-        list.innerHTML = '<p class="text-xs sm:text-sm text-slate-500">Noch keine Matches gespeichert.</p>';
-        return;
-      }
-
-      list.innerHTML = visibleMatches.map(m => {
+      list.innerHTML = matches.map(m => {
+        const sc = m.score || recomputeScoreFromPoints(m);
         const p0 = m.players[0]?.name || 'Spieler 1';
         const p1 = m.players[1]?.name || 'Spieler 2';
-        const setRes = formatSetSummary(m.score);
-        const dateStr = new Date(m.createdAt).toLocaleDateString('de-DE');
         const isActive = m.id === state.activeMatchId;
-
+        const dateStr = m.createdAt ? new Date(m.createdAt).toLocaleDateString('de-DE') : '';
         return `
-          <div class="p-4 rounded-xl border ${isActive ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-slate-300/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50'} flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white">${escapeHtml(p0)} vs. ${escapeHtml(p1)}</span>
-                <span class="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-xs font-bold">${escapeHtml(setRes)}</span>
-                ${m.ownerUid ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-[10px] font-bold">Cloud</span>' : ''}
-                ${isActive ? '<span class="px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-bold">Aktiv</span>' : ''}
+          <div class="rounded-xl p-4 border ${isActive ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-slate-300/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40'} flex flex-wrap items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white truncate">${escapeHtml(p0)} vs. ${escapeHtml(p1)}</span>
+                ${isActive ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-700 text-white">AKTIV</span>' : ''}
               </div>
-              <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">${escapeHtml(m.tournament)} • ${dateStr} • ${escapeHtml(m.surface)} • ${m.points.length} Punkte</p>
+              <p class="text-xs text-slate-600 dark:text-slate-400 mt-0.5">${escapeHtml(m.tournament || 'Match')} • ${escapeHtml(dateStr)} • ${escapeHtml(m.surface || 'Sand')} • Stand: <strong>${escapeHtml(formatSetSummary(sc))}</strong> (${m.points.length} Pkt.)</p>
             </div>
             <div class="flex items-center gap-2">
-              <button type="button" onclick="window.loadMatchFromHistory('${escapeHtml(m.id)}', 'live')" class="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 cursor-pointer">
-                🎾 Tracker
-              </button>
-              <button type="button" onclick="window.loadMatchFromHistory('${escapeHtml(m.id)}', 'analyse')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer">
-                📊 Analyse
-              </button>
-              <button type="button" onclick="window.deleteMatchFromHistory('${escapeHtml(m.id)}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-100 cursor-pointer">
-                🗑️
-              </button>
+              <button type="button" data-open-match="${escapeHtml(m.id)}" data-open-target="live" class="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold hover:opacity-90 cursor-pointer">Live öffnen</button>
+              <button type="button" data-open-match="${escapeHtml(m.id)}" data-open-target="analyse" class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer">Analyse</button>
+              <button type="button" data-del-match="${escapeHtml(m.id)}" class="px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-100 cursor-pointer">✕</button>
             </div>
           </div>
         `;
       }).join('');
+
+      list.querySelectorAll('[data-open-match]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.activeMatchId = btn.dataset.openMatch;
+          if (!state.currentUser) persistLocalState();
+          renderAll();
+          switchTab(btn.dataset.openTarget || 'analyse');
+        });
+      });
+
+      list.querySelectorAll('[data-del-match]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.delMatch;
+          const targetMatch = getVisibleMatches().find(m => m.id === id);
+          if (state.currentUser) {
+            state.cloudMatches = state.cloudMatches.filter(m => m.id !== id);
+            try {
+              await cloudFetch(`users/${encodeURIComponent(state.currentUser.uid)}/matches/${encodeURIComponent(id)}`, {
+                method: 'DELETE',
+                requireAuth: true
+              });
+              if (targetMatch && targetMatch.liveShareId) {
+                await cloudFetch(`courtpulse_live/${encodeURIComponent(targetMatch.liveShareId)}`, { method: 'DELETE' });
+              }
+            } catch (e) {
+              console.warn('Match löschen Hinweis:', e);
+            }
+          } else {
+            state.matches = state.matches.filter(m => m.id !== id);
+            persistLocalState();
+          }
+          if (state.activeMatchId === id) {
+            const rem = getVisibleMatches();
+            state.activeMatchId = rem[0]?.id || null;
+          }
+          renderAll();
+          showToast('Match gelöscht');
+        });
+      });
     }
 
-    // =========================================================================
-    // 8. TAB-WECHSEL & AKTIONEN
-    // =========================================================================
-    function switchTab(tabName) {
-      if ((tabName === 'players' || tabName === 'history') && !state.currentUser) {
-        showToast('Bitte zuerst anmelden, um Spieler und Archiv zu nutzen.');
-        document.getElementById('openAuthModalBtn')?.click();
+    function generateAndPrintMatchReport() {
+      const m = getActiveMatch();
+      const sc = m.score || recomputeScoreFromPoints(m);
+      const st = computeMatchStats(m);
+      const ratings = computePerformanceRatings(st);
+      const p0Name = m.players[0]?.name || 'Spieler 1';
+      const p1Name = m.players[1]?.name || 'Spieler 2';
+      const dateStr = m.createdAt ? new Date(m.createdAt).toLocaleDateString('de-DE') : new Date().toLocaleDateString('de-DE');
+      const setSummary = formatSetSummary(sc);
+      const snapshots = m._snapshots || recomputeScoreFromPoints(m).snapshots;
+
+      const s1Tot0 = st.firstServeTotal[0] + st.secondServeTotal[0];
+      const s1Tot1 = st.firstServeTotal[1] + st.secondServeTotal[1];
+      const s1Pct0 = s1Tot0 > 0 ? Math.round((st.firstServeIn[0] / s1Tot0) * 100) : 0;
+      const s1Pct1 = s1Tot1 > 0 ? Math.round((st.firstServeIn[1] / s1Tot1) * 100) : 0;
+      const s1Won0 = st.firstServeIn[0] > 0 ? Math.round((st.firstServeWon[0] / st.firstServeIn[0]) * 100) : 0;
+      const s1Won1 = st.firstServeIn[1] > 0 ? Math.round((st.firstServeWon[1] / st.firstServeIn[1]) * 100) : 0;
+      const s2Won0 = st.secondServeTotal[0] > 0 ? Math.round((st.secondServeWon[0] / st.secondServeTotal[0]) * 100) : 0;
+      const s2Won1 = st.secondServeTotal[1] > 0 ? Math.round((st.secondServeWon[1] / st.secondServeTotal[1]) * 100) : 0;
+      const bpPct0 = st.bpOpportunities[0] > 0 ? Math.round((st.bpConverted[0] / st.bpOpportunities[0]) * 100) : 0;
+      const bpPct1 = st.bpOpportunities[1] > 0 ? Math.round((st.bpConverted[1] / st.bpOpportunities[1]) * 100) : 0;
+      const bpSav0 = st.bpOpportunities[1] > 0 ? Math.round((st.bpSaved[0] / st.bpOpportunities[1]) * 100) : 0;
+      const bpSav1 = st.bpOpportunities[0] > 0 ? Math.round((st.bpSaved[1] / st.bpOpportunities[0]) * 100) : 0;
+
+      const spiderSvg = renderSpiderWebSvg(ratings, p0Name, p1Name);
+      const momentumSvg = renderMomentumSvg(m);
+      const notesHtml = (m.notes && m.notes.length > 0)
+        ? m.notes.map((n, i) => `<li><strong>[N${i + 1} • nach Pkt. #${n.afterPoint}]:</strong> ${escapeHtml(n.text)}</li>`).join('')
+        : '<li>Keine Coaching-Notizen erfasst.</li>';
+
+      const pbpRowsHtml = (m.points && m.points.length > 0)
+        ? m.points.map((pt, idx) => {
+            const snap = snapshots[idx] || { setNumber: 1, gamesText: '0:0', pointsText: '0:0', isBreakPoint: false };
+            const wName = pt.winner === 0 ? p0Name : p1Name;
+            return `
+              <tr>
+                <td class="c">${idx + 1}</td>
+                <td class="c">S${snap.setNumber}</td>
+                <td class="c">${escapeHtml(snap.gamesText)}</td>
+                <td class="c">${escapeHtml(snap.pointsText)}${snap.isBreakPoint ? ' [BB]' : ''}</td>
+                <td><strong>${escapeHtml(wName)}</strong></td>
+                <td>${escapeHtml(pt.category)} • ${escapeHtml(pt.shot)} (${escapeHtml(pt.serveNum)}, ${escapeHtml(pt.rally)})</td>
+              </tr>
+            `;
+          }).join('')
+        : '<tr><td colspan="6" class="c">Keine Punkte erfasst.</td></tr>';
+
+      const innerReportMarkup = `
+        <style>
+          .cp-pdf-doc { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; background: #ffffff; width: 100%; max-width: 100%; font-size: 9pt; line-height: 1.4; padding: 0; }
+          .cp-pdf-doc * { box-sizing: border-box; }
+          .cp-pdf-doc .header { border-bottom: 2.5px solid #047857; padding-bottom: 8px; margin-bottom: 10px; }
+          .cp-pdf-doc .kicker { font-size: 7.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #047857; margin: 0 0 2px 0; }
+          .cp-pdf-doc h1 { font-size: 15pt; margin: 0 0 4px 0; color: #0f172a; word-break: break-word; }
+          .cp-pdf-doc .meta { font-size: 8pt; color: #475569; margin: 0; }
+          .cp-pdf-doc .summary { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #047857; padding: 8px 10px; margin-bottom: 10px; font-size: 8.5pt; }
+          .cp-pdf-doc h2 { font-size: 11pt; border-left: 4px solid #047857; padding-left: 8px; margin: 12px 0 6px 0; color: #0f172a; page-break-after: avoid; }
+          .cp-pdf-doc .rating-grid { display: flex; align-items: center; gap: 12px; border: 1px solid #cbd5e1; padding: 8px; background: #ffffff; margin-bottom: 10px; page-break-inside: avoid; }
+          .cp-pdf-doc .rating-spider { width: 255px; flex-shrink: 0; text-align: center; }
+          .cp-pdf-doc .rating-spider svg { width: 255px !important; height: 198px !important; max-width: 100%; color: #0f172a !important; }
+          .cp-pdf-doc .rating-table-wrap { flex: 1; min-width: 0; }
+          .cp-pdf-doc .legend-row { display: flex; gap: 12px; font-size: 8pt; font-weight: 700; margin-bottom: 5px; }
+          .cp-pdf-doc table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 8pt; margin-bottom: 10px; }
+          .cp-pdf-doc tr { page-break-inside: avoid; }
+          .cp-pdf-doc th, .cp-pdf-doc td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: left; word-wrap: break-word; overflow-wrap: break-word; }
+          .cp-pdf-doc th { background: #0f172a; color: #ffffff; font-weight: 700; }
+          .cp-pdf-doc .r { text-align: right; font-variant-numeric: tabular-nums; }
+          .cp-pdf-doc .c { text-align: center; font-variant-numeric: tabular-nums; }
+          .cp-pdf-doc tr:nth-child(even) td { background: #f8fafc; }
+          .cp-pdf-doc tr.tot td { background: #ecfdf5; font-weight: 700; color: #064e3b; }
+          .cp-pdf-doc tr.sub td:first-child { padding-left: 14px; color: #334155; }
+          .cp-pdf-doc .svg-box { border: 1px solid #cbd5e1; padding: 6px; background: #ffffff; margin-bottom: 10px; page-break-inside: avoid; width: 100%; overflow: hidden; }
+          .cp-pdf-doc .svg-box svg { width: 100% !important; height: 145px !important; color: #0f172a !important; display: block; }
+          .cp-pdf-doc ul { margin: 0; padding-left: 16px; font-size: 8pt; }
+          .cp-pdf-doc li { margin-bottom: 3px; word-wrap: break-word; }
+        </style>
+        <div class="cp-pdf-doc">
+          <div class="header">
+            <p class="kicker">CourtPulse Pro • Offizieller Match-Analysebericht</p>
+            <h1>${escapeHtml(p0Name)} vs. ${escapeHtml(p1Name)}</h1>
+            <p class="meta"><strong>Turnier:</strong> ${escapeHtml(m.tournament || 'Match')} | <strong>Datum:</strong> ${escapeHtml(dateStr)} | <strong>Belag:</strong> ${escapeHtml(m.surface || 'Sand')} | <strong>Format:</strong> ${escapeHtml(m.format || '')}</p>
+          </div>
+
+          <div class="summary">
+            <strong>Spielstand / Ergebnis:</strong> ${escapeHtml(setSummary)} (${st.totalPoints} erfasste Punkte: ${st.ptsWon[0]} ${escapeHtml(p0Name)}, ${st.ptsWon[1]} ${escapeHtml(p1Name)})
+          </div>
+
+          <h2>1. Performance-Ratings &amp; Spider-Web (Skala 1,0 – 10,0)</h2>
+          <div class="rating-grid">
+            <div class="rating-spider">
+              ${spiderSvg}
+            </div>
+            <div class="rating-table-wrap">
+              <div class="legend-row">
+                <span style="color:#059669;">● ${escapeHtml(p0Name)}</span>
+                <span style="color:#0284c7;">● ${escapeHtml(p1Name)}</span>
+              </div>
+              <table style="margin-bottom:0;">
+                <thead>
+                  <tr>
+                    <th style="width: 46%;">Kategorie</th>
+                    <th class="r" style="width: 27%;">${escapeHtml(p0Name)}</th>
+                    <th class="r" style="width: 27%;">${escapeHtml(p1Name)}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="tot"><td>Gesamt-Performance</td><td class="r">${ratings[0].overall}</td><td class="r">${ratings[1].overall}</td></tr>
+                  <tr><td>Aufschlag</td><td class="r">${ratings[0].serve}</td><td class="r">${ratings[1].serve}</td></tr>
+                  <tr><td>Vorhand</td><td class="r">${ratings[0].forehand}</td><td class="r">${ratings[1].forehand}</td></tr>
+                  <tr><td>Rückhand</td><td class="r">${ratings[0].backhand}</td><td class="r">${ratings[1].backhand}</td></tr>
+                  <tr><td>Netzspiel</td><td class="r">${ratings[0].net}</td><td class="r">${ratings[1].net}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <h2>2. Momentum-Verlauf</h2>
+          <div class="svg-box">${momentumSvg}</div>
+
+          <h2>3. Match-Kennzahlen</h2>
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 48%;">Kennzahl</th>
+                <th class="r" style="width: 26%;">${escapeHtml(p0Name)}</th>
+                <th class="r" style="width: 26%;">${escapeHtml(p1Name)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Punkte gewonnen Gesamt</td><td class="r">${st.ptsWon[0]}</td><td class="r">${st.ptsWon[1]}</td></tr>
+              <tr class="tot"><td>Aggressive Margin (W + gegn. FE − UE)</td><td class="r">${escapeHtml(formatSignedNumber(st.aggressiveMargin[0]))}</td><td class="r">${escapeHtml(formatSignedNumber(st.aggressiveMargin[1]))}</td></tr>
+              <tr><td>1. Aufschlag im Feld %</td><td class="r">${s1Pct0}% (${st.firstServeIn[0]}/${s1Tot0})</td><td class="r">${s1Pct1}% (${st.firstServeIn[1]}/${s1Tot1})</td></tr>
+              <tr><td>Punkte gewonnen 1. Aufschlag</td><td class="r">${s1Won0}% (${st.firstServeWon[0]}/${st.firstServeIn[0]})</td><td class="r">${s1Won1}% (${st.firstServeWon[1]}/${st.firstServeIn[1]})</td></tr>
+              <tr><td>Punkte gewonnen 2. Aufschlag</td><td class="r">${s2Won0}% (${st.secondServeWon[0]}/${st.secondServeTotal[0]})</td><td class="r">${s2Won1}% (${st.secondServeWon[1]}/${st.secondServeTotal[1]})</td></tr>
+              <tr><td>Asse / Doppelfehler</td><td class="r">${st.aces[0]} / ${st.doubleFaults[0]}</td><td class="r">${st.aces[1]} / ${st.doubleFaults[1]}</td></tr>
+              <tr><td>Breakbälle genutzt</td><td class="r">${st.bpConverted[0]}/${st.bpOpportunities[0]} (${bpPct0}%)</td><td class="r">${st.bpConverted[1]}/${st.bpOpportunities[1]} (${bpPct1}%)</td></tr>
+              <tr><td>Breakbälle abgewehrt</td><td class="r">${st.bpSaved[0]}/${st.bpOpportunities[1]} (${bpSav0}%)</td><td class="r">${st.bpSaved[1]}/${st.bpOpportunities[0]} (${bpSav1}%)</td></tr>
+              <tr><td>Rallyes gewonnen (0–4 / 5–8 / 9+)</td><td class="r">${st.rallyWon['0-4'][0]} / ${st.rallyWon['5-8'][0]} / ${st.rallyWon['9+'][0]}</td><td class="r">${st.rallyWon['0-4'][1]} / ${st.rallyWon['5-8'][1]} / ${st.rallyWon['9+'][1]}</td></tr>
+            </tbody>
+          </table>
+
+          <h2>4. Schlagarten-Analyse</h2>
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 48%;">Kategorie / Schlagart</th>
+                <th class="r" style="width: 26%;">${escapeHtml(p0Name)}</th>
+                <th class="r" style="width: 26%;">${escapeHtml(p1Name)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="tot"><td>Winner Gesamt</td><td class="r">${st.winners[0]}</td><td class="r">${st.winners[1]}</td></tr>
+              <tr class="sub"><td>Vorhand / Rückhand</td><td class="r">${st.shots.fhW[0]} / ${st.shots.bhW[0]}</td><td class="r">${st.shots.fhW[1]} / ${st.shots.bhW[1]}</td></tr>
+              <tr class="sub"><td>Volley / Smash / Stopp-Lob</td><td class="r">${st.shots.volW[0]} / ${st.shots.smashW[0]} / ${st.shots.stoppW[0]}</td><td class="r">${st.shots.volW[1]} / ${st.shots.smashW[1]} / ${st.shots.stoppW[1]}</td></tr>
+              <tr class="sub"><td>Return / Ass / Service Winner</td><td class="r">${st.shots.retW[0]} / ${st.aces[0]} / ${st.shots.srvW[0]}</td><td class="r">${st.shots.retW[1]} / ${st.aces[1]} / ${st.shots.srvW[1]}</td></tr>
+              <tr class="tot"><td>Unforced Errors Gesamt</td><td class="r">${st.ue[0]}</td><td class="r">${st.ue[1]}</td></tr>
+              <tr class="sub"><td>Vorhand / Rückhand UE</td><td class="r">${st.shots.fhUE[0]} / ${st.shots.bhUE[0]}</td><td class="r">${st.shots.fhUE[1]} / ${st.shots.bhUE[1]}</td></tr>
+              <tr class="sub"><td>Volley / Smash / Stopp-Lob / Return UE</td><td class="r">${st.shots.volUE[0]} / ${st.shots.smashUE[0]} / ${st.shots.stoppUE[0]} / ${st.shots.retUE[0]}</td><td class="r">${st.shots.volUE[1]} / ${st.shots.smashUE[1]} / ${st.shots.stoppUE[1]} / ${st.shots.retUE[1]}</td></tr>
+              <tr class="sub"><td>Doppelfehler</td><td class="r">${st.doubleFaults[0]}</td><td class="r">${st.doubleFaults[1]}</td></tr>
+              <tr class="tot"><td>Forced Errors Gesamt</td><td class="r">${st.fe[0]}</td><td class="r">${st.fe[1]}</td></tr>
+              <tr class="sub"><td>Vorhand / Rückhand FE</td><td class="r">${st.shots.fhFE[0]} / ${st.shots.bhFE[0]}</td><td class="r">${st.shots.fhFE[1]} / ${st.shots.bhFE[1]}</td></tr>
+              <tr class="sub"><td>Volley-Netz / Passierball-Stopp / Return FE</td><td class="r">${st.shots.volFE[0]} / ${st.shots.passFE[0]} / ${st.shots.retFE[0]}</td><td class="r">${st.shots.volFE[1]} / ${st.shots.passFE[1]} / ${st.shots.retFE[1]}</td></tr>
+            </tbody>
+          </table>
+
+          <h2>5. Coaching-Notizen</h2>
+          <ul>${notesHtml}</ul>
+
+          <h2>6. Punkt-für-Punkt-Protokoll</h2>
+          <table>
+            <thead>
+              <tr>
+                <th class="c" style="width: 7%;">#</th>
+                <th class="c" style="width: 8%;">Satz</th>
+                <th class="c" style="width: 11%;">Spiele</th>
+                <th class="c" style="width: 14%;">Stand</th>
+                <th style="width: 24%;">Punktsieger</th>
+                <th style="width: 36%;">Details</th>
+              </tr>
+            </thead>
+            <tbody>${pbpRowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+
+      const safeFileName = `CourtPulse_${p0Name.replace(/[^a-zA-Z0-9_-]+/g, '_')}_vs_${p1Name.replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`;
+
+      if (typeof window.html2pdf === 'function') {
+        showToast('⏳ PDF-Report wird generiert…', 3500);
+
+        const convertInlineSvgsToPngImages = async (rootEl) => {
+          const svgs = Array.from(rootEl.querySelectorAll('svg'));
+          for (const svg of svgs) {
+            try {
+              const rect = svg.getBoundingClientRect();
+              const w = Math.max(240, Math.round(rect.width) || 640);
+              const h = Math.max(140, Math.round(rect.height) || 200);
+              const cloned = svg.cloneNode(true);
+              cloned.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+              cloned.setAttribute('width', String(w));
+              cloned.setAttribute('height', String(h));
+              cloned.style.color = '#0f172a';
+              const serialized = new XMLSerializer().serializeToString(cloned);
+              const svgBlob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+              const url = URL.createObjectURL(svgBlob);
+              const img = await new Promise((resolve, reject) => {
+                const image = new Image();
+                image.onload = () => resolve(image);
+                image.onerror = reject;
+                image.src = url;
+              });
+              const canvas = document.createElement('canvas');
+              canvas.width = w * 2;
+              canvas.height = h * 2;
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              URL.revokeObjectURL(url);
+
+              const pngImg = document.createElement('img');
+              pngImg.src = canvas.toDataURL('image/png');
+              pngImg.style.cssText = `width:${w}px;height:${h}px;max-width:100%;display:block;margin:0 auto;`;
+              svg.replaceWith(pngImg);
+            } catch (e) {
+              console.warn('SVG-Rasterung Hinweis:', e);
+            }
+          }
+        };
+
+        const overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.75);z-index:9999;overflow:auto;padding:12px;';
+        const container = document.createElement('div');
+        container.style.cssText = 'width:680px;max-width:680px;margin:0 auto;background:#ffffff;color:#0f172a;padding:10px;border-radius:6px;';
+        container.innerHTML = innerReportMarkup;
+        overlay.appendChild(container);
+        document.body.appendChild(overlay);
+
+        const opt = {
+          margin: [8, 8, 8, 8],
+          filename: safeFileName,
+          image: { type: 'jpeg', quality: 0.98 },
+          html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', scrollX: 0, scrollY: 0 },
+          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+          pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
+        };
+
+        requestAnimationFrame(() => {
+          setTimeout(async () => {
+            await convertInlineSvgsToPngImages(container);
+            window.html2pdf()
+              .set(opt)
+              .from(container)
+              .save()
+              .then(() => {
+                overlay.remove();
+                showToast('✅ PDF-Report heruntergeladen!');
+              })
+              .catch((err) => {
+                console.warn('html2pdf Fallback auf Druckansicht:', err);
+                overlay.remove();
+                openPrintFallback(innerReportMarkup, p0Name, p1Name);
+              });
+          }, 80);
+        });
         return;
       }
 
-      document.querySelectorAll('.tab-panel').forEach(sec => sec.classList.add('hidden'));
-      const target = document.getElementById(`tab-${tabName}`);
-      if (target) target.classList.remove('hidden');
-
-      document.querySelectorAll('.nav-tab').forEach(btn => {
-        const active = btn.dataset.tab === tabName;
-        btn.className = 'nav-tab px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap cursor-pointer ' + (
-          active
-            ? 'bg-emerald-700 text-white shadow-xs'
-            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-        );
-      });
-
-      if (tabName === 'analyse') renderAnalyseView();
-      if (tabName === 'live') renderLiveScoreboard();
-      if (tabName === 'players') renderPlayersSection();
-      if (tabName === 'history') renderHistorySection();
+      openPrintFallback(innerReportMarkup, p0Name, p1Name);
     }
 
+    function openPrintFallback(innerReportMarkup, p0Name, p1Name) {
+      const fullDoc = `<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <title>CourtPulse Pro – Match Report: ${escapeHtml(p0Name)} vs. ${escapeHtml(p1Name)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    body { margin: 0; padding: 12px; background: #ffffff; }
+    .print-bar { background: #0f172a; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-family: sans-serif; }
+    .print-bar button { background: #059669; color: #fff; border: none; padding: 7px 14px; border-radius: 6px; font-weight: 700; cursor: pointer; }
+    @media print { .print-bar { display: none !important; } body { padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="print-bar">
+    <span><strong>CourtPulse Pro • Druck- &amp; PDF-Vorschau</strong></span>
+    <button onclick="window.print()">Jetzt drucken / Als PDF speichern</button>
+  </div>
+  ${innerReportMarkup}
+</body>
+</html>`;
+
+      const blob = new Blob([fullDoc], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const printWin = window.open(blobUrl, '_blank');
+      if (!printWin) {
+        let printFrame = document.getElementById('courtpulsePrintFrame');
+        if (!printFrame) {
+          printFrame = document.createElement('iframe');
+          printFrame.id = 'courtpulsePrintFrame';
+          printFrame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+          document.body.appendChild(printFrame);
+        }
+        const frameDoc = printFrame.contentWindow.document;
+        frameDoc.open();
+        frameDoc.write(fullDoc);
+        frameDoc.close();
+        setTimeout(() => {
+          printFrame.contentWindow.focus();
+          printFrame.contentWindow.print();
+        }, 300);
+      }
+    }
+
+    // =========================================================================
+    // 8. MATCH-AKTIONEN & 2-TAP-PUNKTERFASSUNG
+    // =========================================================================
     function commitMatchMutation(match) {
       match.updatedAt = new Date().toISOString();
-      if (state.currentUser) match.ownerUid = state.currentUser.uid;
       const healed = healSingleMatch(match);
-
       if (state.currentUser) {
-        const cIdx = state.cloudMatches.findIndex(x => x.id === healed.id);
-        if (cIdx >= 0) state.cloudMatches[cIdx] = healed;
+        const idx = state.cloudMatches.findIndex(m => m.id === healed.id);
+        if (idx >= 0) state.cloudMatches[idx] = healed;
         else state.cloudMatches.unshift(healed);
+      } else {
+        const idx = state.matches.findIndex(m => m.id === healed.id);
+        if (idx >= 0) state.matches[idx] = healed;
+        else state.matches.unshift(healed);
+        persistLocalState();
       }
-
-      const lIdx = state.matches.findIndex(x => x.id === healed.id);
-      if (lIdx >= 0) state.matches[lIdx] = healed;
-      else state.matches.unshift(healed);
-
-      persistLocalState();
-      syncMatchToCloud(healed);
       renderAll();
+      syncMatchToCloud(healed);
     }
 
-    window.recordQuickPoint = function (winnerIdx, category, shotLabel) {
+    const SHOT_OPTIONS_BY_CAT = {
+      Winner: ['Vorhand', 'Rückhand', 'Volley', 'Smash', 'Stopp / Lob', 'Return'],
+      UE: ['Vorhand UE', 'Rückhand UE', 'Volley UE', 'Smash UE', 'Stopp / Lob UE', 'Return UE'],
+      FE: ['Vorhand FE', 'Rückhand FE', 'Volley / Netz FE', 'Passierball / Stopp FE', 'Return FE']
+    };
+
+    function setModalRally(rallyVal) {
+      state.selectedRally = rallyVal;
+      document.querySelectorAll('.modal-rally-btn').forEach(btn => {
+        btn.classList.toggle('seg-pill-active', btn.dataset.modalRally === rallyVal);
+      });
+    }
+
+    function setModalCategory(catVal) {
+      if (!state.pendingShotContext) state.pendingShotContext = { winner: 0, category: 'Winner' };
+      state.pendingShotContext.category = catVal;
+      document.querySelectorAll('.modal-cat-btn').forEach(btn => {
+        btn.classList.toggle('seg-pill-active', btn.dataset.modalCat === catVal);
+      });
+      const optionsWrap = document.getElementById('shotModalOptions');
+      const shots = SHOT_OPTIONS_BY_CAT[catVal] || SHOT_OPTIONS_BY_CAT.Winner;
+      optionsWrap.innerHTML = shots.map(sh => `
+        <button type="button" data-pick-shot="${escapeHtml(sh)}" class="py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-emerald-700 hover:text-white hover:border-emerald-700 text-xs font-extrabold text-slate-800 dark:text-slate-100 transition cursor-pointer">
+          ${escapeHtml(sh)}
+        </button>
+      `).join('');
+
+      optionsWrap.querySelectorAll('[data-pick-shot]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const shotName = btn.dataset.pickShot;
+          const ctx = state.pendingShotContext;
+          document.getElementById('shotSelectorModal').classList.add('hidden');
+          if (ctx) {
+            window.recordQuickPoint(ctx.winner, ctx.category, shotName);
+            state.pendingShotContext = null;
+          }
+        });
+      });
+    }
+
+    window.openPointDetailModal = function (winnerIdx) {
       if (state.isSpectator) return;
       const m = getActiveMatch();
+      const wName = m.players[winnerIdx]?.name || (winnerIdx === 0 ? 'Spieler 1' : 'Spieler 2');
+      state.pendingShotContext = { winner: winnerIdx, category: 'Winner' };
+      document.getElementById('shotModalTitle').textContent = `Punkt für ${wName}`;
+      setModalRally(state.selectedRally || '0-4');
+      setModalCategory('Winner');
+      document.getElementById('shotSelectorModal').classList.remove('hidden');
+    };
+
+    window.recordQuickPoint = function (winnerIdx, category, shot) {
+      if (state.isSpectator) return;
+      const m = getActiveMatch();
+      const currentSrv = m.server === 1 ? 1 : 0;
+      const isDf = category === 'DoubleFault' || shot === 'Doppelfehler';
+      const effectiveWinner = isDf ? (1 - currentSrv) : (winnerIdx === 1 ? 1 : 0);
+
       m.points.push({
         id: generateId('pt'),
-        winner: winnerIdx === 1 ? 1 : 0,
-        server: m.server === 1 ? 1 : 0,
-        serveNum: state.selectedServe || '1st',
-        rally: state.selectedRally || '0-4',
-        category: category || 'Winner',
-        shot: shotLabel || 'Vorhand',
+        winner: effectiveWinner,
+        server: currentSrv,
+        serveNum: isDf ? '2nd' : state.selectedServe,
+        rally: isDf ? '0-4' : (state.selectedRally || '0-4'),
+        category,
+        shot,
         timestamp: new Date().toISOString()
       });
+
       state.selectedServe = '1st';
       commitMatchMutation(m);
     };
 
-    window.openPointDetailModal = function (winnerIdx) {
-      if (state.isSpectator) return;
-      state.pendingShotContext = { winnerIdx, category: 'Winner' };
-      const m = getActiveMatch();
-      const pName = m.players[winnerIdx]?.name || `Spieler ${winnerIdx + 1}`;
-      document.getElementById('shotModalTitle').textContent = `Punkt für ${pName}`;
-      window.setModalCategory('Winner');
-      renderModalRallyButtons();
-      document.getElementById('shotSelectorModal').classList.remove('hidden');
-    };
-
-    function renderModalRallyButtons() {
-      document.querySelectorAll('.modal-rally-btn').forEach(btn => {
-        btn.classList.toggle('seg-pill-active', btn.dataset.modalRally === state.selectedRally);
+    function switchTab(tabName) {
+      if (!state.currentUser && (tabName === 'players' || tabName === 'history')) {
+        document.getElementById('authModal').classList.remove('hidden');
+        return;
+      }
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+      document.getElementById(`tab-${tabName}`)?.classList.remove('hidden');
+      document.querySelectorAll('.nav-tab').forEach(b => {
+        const isAct = b.dataset.tab === tabName;
+        b.classList.toggle('active', isAct);
+        if (isAct) {
+          b.classList.add('bg-emerald-700', 'text-white');
+          b.classList.remove('bg-slate-100', 'dark:bg-slate-800', 'text-slate-700', 'dark:text-slate-300');
+        } else {
+          b.classList.remove('bg-emerald-700', 'text-white');
+          b.classList.add('bg-slate-100', 'dark:bg-slate-800', 'text-slate-700', 'dark:text-slate-300');
+        }
       });
     }
 
-    window.setModalCategory = function (category) {
-      if (!state.pendingShotContext) return;
-      state.pendingShotContext.category = category;
-      const { winnerIdx } = state.pendingShotContext;
-      const m = getActiveMatch();
-      const pName = m.players[winnerIdx]?.name || `Spieler ${winnerIdx + 1}`;
-      const oppName = m.players[1 - winnerIdx]?.name || `Spieler ${2 - winnerIdx}`;
-
-      document.querySelectorAll('.modal-cat-btn').forEach(btn => {
-        const isAct = btn.dataset.modalCat === category;
-        btn.classList.toggle('ring-2', isAct);
-        btn.classList.toggle('ring-offset-1', isAct);
-        btn.classList.toggle('ring-slate-900', isAct);
-        btn.classList.toggle('dark:ring-white', isAct);
-      });
-
-      let subLabel = '';
-      let shots = [];
-      if (category === 'Winner') {
-        subLabel = `⚡ Winner von ${pName} – Schlagart wählen:`;
-        shots = ['Vorhand', 'Rückhand', 'Volley', 'Smash', 'Stopp/Lob', 'Return'];
-      } else if (category === 'UE') {
-        subLabel = `❌ Leichter Fehler (UE) von ${oppName} – Schlagart wählen:`;
-        shots = ['Vorhand UE', 'Rückhand UE', 'Return UE', 'Volley UE', 'Smash UE', 'Stopp/Lob UE'];
-      } else {
-        subLabel = `🔥 Erzwungener Fehler (FE) von ${oppName} – Schlagart wählen:`;
-        shots = ['Vorhand FE', 'Rückhand FE', 'Return FE', 'Volley/Netz FE', 'Passierball/Stopp FE'];
-      }
-
-      document.getElementById('shotModalSubLabel').textContent = subLabel;
-      document.getElementById('shotModalOptions').innerHTML = shots.map(s => `
-        <button type="button" onclick="window.confirmShotSelection('${escapeHtml(s)}')" class="py-3 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-700 hover:text-white active:scale-[0.98] text-xs sm:text-sm font-extrabold text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 transition cursor-pointer">
-          ${escapeHtml(s)}
-        </button>
-      `).join('');
-    };
-
-    window.confirmShotSelection = function (shotLabel) {
-      if (!state.pendingShotContext) return;
-      const { winnerIdx, category } = state.pendingShotContext;
-      const finalCategory = shotLabel === 'Doppelfehler' ? 'DoubleFault' : category;
-      window.recordQuickPoint(winnerIdx, finalCategory, shotLabel);
-      state.pendingShotContext = null;
-      document.getElementById('shotSelectorModal').classList.add('hidden');
-    };
-
-    window.editPlayerProfile = function (id) {
-      const players = getVisiblePlayers();
-      const p = players.find(x => x.id === id);
-      if (!p) return;
-      document.getElementById('editPlayerIdInput').value = p.id;
-      document.getElementById('profileNameInput').value = p.name;
-      document.getElementById('profileHandInput').value = p.hand || 'Rechtshänder';
-      document.getElementById('profileBackhandInput').value = p.backhand || 'Beidhändig';
-      document.getElementById('profileClubInput').value = p.club || '';
-      document.getElementById('savePlayerProfileBtn').textContent = '✓ Änderungen speichern';
-      document.getElementById('cancelEditPlayerBtn').classList.remove('hidden');
-    };
-
-    window.removePlayerProfile = function (id) {
-      deletePlayerProfile(id);
-    };
-
-    window.loadMatchFromHistory = function (id, targetTab) {
-      const found = getVisibleMatches().find(m => m.id === id) || state.matches.find(m => m.id === id);
-      if (!found) return;
-      state.activeMatchId = found.id;
-      persistLocalState();
-      renderAll();
-      switchTab(targetTab || 'analyse');
-    };
-
-    window.deleteMatchFromHistory = async function (id) {
-      const targetMatch = getVisibleMatches().find(m => m.id === id) || state.matches.find(m => m.id === id);
-      state.matches = state.matches.filter(m => m.id !== id);
-      state.cloudMatches = state.cloudMatches.filter(m => m.id !== id);
-      pendingFailedSyncMatches.delete(id);
-
-      const pool = getVisibleMatches();
-      if (pool.length === 0) {
-        const fresh = healSingleMatch(createEmptyMatch({
-          ownerUid: state.currentUser ? state.currentUser.uid : null
-        }));
-        if (state.currentUser) state.cloudMatches = [fresh];
-        else state.matches = [fresh];
-        state.activeMatchId = fresh.id;
-      } else if (!pool.some(m => m.id === state.activeMatchId)) {
-        state.activeMatchId = pool[0].id;
-      }
-
-      persistLocalState();
-      if (state.currentUser) {
-        try {
-          await cloudFetch(`users/${encodeURIComponent(state.currentUser.uid)}/matches/${encodeURIComponent(id)}`, {
-            method: 'DELETE',
-            requireAuth: true
-          });
-          if (targetMatch && targetMatch.liveShareId) {
-            await cloudFetch(`courtpulse_live/${encodeURIComponent(targetMatch.liveShareId)}`, {
-              method: 'DELETE'
-            });
-          }
-        } catch (e) {
-          console.warn('Match löschen Hinweis:', e);
-        }
-      }
-      renderAll();
-      showToast('Match aus Archiv gelöscht');
-    };
-
     // =========================================================================
-    // 9. SPECTATOR LIVE-LINK MODUS
-    // =========================================================================
-    function checkSpectatorModeFromUrl() {
-      const params = new URLSearchParams(window.location.search);
-      const liveId = (params.get('live') || '').trim();
-      if (!liveId) return false;
-
-      if (spectatorPollTimer) {
-        clearInterval(spectatorPollTimer);
-        spectatorPollTimer = null;
-      }
-
-      state.isSpectator = true;
-      state.spectatorMatchId = liveId;
-      document.getElementById('liveModeBadge').classList.remove('hidden');
-      document.getElementById('spectatorBanner').classList.remove('hidden');
-      document.getElementById('trackerInputPanel').classList.add('hidden');
-      switchTab('live');
-
-      let lastRenderedSignature = '';
-      const fetchLive = async () => {
-        try {
-          const data = await cloudFetch(`courtpulse_live/${encodeURIComponent(liveId)}`);
-          if (data && typeof data === 'object') {
-            const healed = healSingleMatch(data);
-            const sig = `${healed.updatedAt || ''}|${healed.points.length}|${healed.notes.length}|${healed.server}`;
-            if (sig !== lastRenderedSignature) {
-              lastRenderedSignature = sig;
-              state.matches = [healed];
-              state.activeMatchId = healed.id;
-              renderAll();
-            }
-          }
-        } catch (e) {
-          console.warn('Live-Abruf Hinweis:', e);
-        }
-      };
-      fetchLive();
-      spectatorPollTimer = setInterval(fetchLive, 2500);
-      return true;
-    }
-
-    // =========================================================================
-    // 10. EVENT-LISTENER & INITIALISIERUNG
+    // 9. EVENT-BINDINGS & INITIALISIERUNG
     // =========================================================================
     function bindEvents() {
       document.querySelectorAll('.nav-tab').forEach(btn => {
         btn.addEventListener('click', () => switchTab(btn.dataset.tab));
       });
 
-      document.getElementById('themeToggleBtn').addEventListener('click', () => {
+      document.getElementById('themeToggleBtn')?.addEventListener('click', () => {
         const isDark = document.documentElement.classList.toggle('dark');
         localStorage.setItem(STORAGE_KEYS.THEME, isDark ? 'dark' : 'light');
         document.getElementById('themeIcon').textContent = isDark ? '☀️' : '🌙';
       });
 
-      document.getElementById('p0ProfileSelect').addEventListener('change', (e) => {
-        const p = getVisiblePlayers().find(x => x.id === e.target.value);
-        if (p) {
-          document.getElementById('p0NameInput').value = p.name;
-          document.getElementById('p0HandInput').value = p.hand || 'Rechtshänder';
-          document.getElementById('p0RatingInput').value = p.club || '';
-        }
-      });
-      document.getElementById('p1ProfileSelect').addEventListener('change', (e) => {
-        const p = getVisiblePlayers().find(x => x.id === e.target.value);
-        if (p) {
-          document.getElementById('p1NameInput').value = p.name;
-          document.getElementById('p1HandInput').value = p.hand || 'Rechtshänder';
-          document.getElementById('p1RatingInput').value = p.club || '';
-        }
+      // Profil-Dropdowns im Setup
+      ['p0', 'p1'].forEach((prefix, idx) => {
+        document.getElementById(`${prefix}ProfileSelect`)?.addEventListener('change', (e) => {
+          const prof = getVisiblePlayers().find(p => p.id === e.target.value);
+          if (!prof) return;
+          document.getElementById(`${prefix}NameInput`).value = prof.name;
+          document.getElementById(`${prefix}HandInput`).value = prof.hand || 'Rechtshänder';
+          document.getElementById(`${prefix}RatingInput`).value = prof.club || '';
+        });
       });
 
-      document.getElementById('startMatchBtn').addEventListener('click', () => {
+      // Neues Match starten
+      document.getElementById('startMatchBtn')?.addEventListener('click', () => {
         const p0Name = document.getElementById('p0NameInput').value.trim() || 'Spieler 1';
         const p1Name = document.getElementById('p1NameInput').value.trim() || 'Spieler 2';
+        const firstSrv = document.getElementById('firstServerInput').value === '1' ? 1 : 0;
+
         const newMatch = healSingleMatch(createEmptyMatch({
           ownerUid: state.currentUser ? state.currentUser.uid : null,
           tournament: document.getElementById('tournamentInput').value.trim() || 'Match',
           surface: document.getElementById('surfaceInput').value,
           format: document.getElementById('formatInput').value,
-          server: parseInt(document.getElementById('firstServerInput').value, 10) || 0,
+          initialServer: firstSrv,
+          server: firstSrv,
           players: [
             {
               name: p0Name,
@@ -2518,337 +2759,291 @@
             }
           ]
         }));
-        newMatch.initialServer = newMatch.server;
-        state.matches.unshift(newMatch);
+
         if (state.currentUser) state.cloudMatches.unshift(newMatch);
+        else state.matches.unshift(newMatch);
         state.activeMatchId = newMatch.id;
-        persistLocalState();
-        syncMatchToCloud(newMatch);
+        state.selectedServe = '1st';
+        if (!state.currentUser) persistLocalState();
         renderAll();
+        syncMatchToCloud(newMatch, true);
         switchTab('live');
-        showToast('Neues Match gestartet!');
+        showToast(`🎾 Match ${p0Name} vs. ${p1Name} gestartet!`);
       });
 
-      document.querySelectorAll('.serve-opt-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          state.selectedServe = btn.dataset.serve;
-          renderLiveScoreboard();
-        });
+      // Aufschlag wechseln
+      document.getElementById('toggleServeBtn')?.addEventListener('click', () => {
+        if (state.isSpectator) return;
+        const m = getActiveMatch();
+        m.server = m.server === 1 ? 0 : 1;
+        if (m.points.length === 0) m.initialServer = m.server;
+        state.selectedServe = '1st';
+        m.updatedAt = new Date().toISOString();
+        if (!state.currentUser) persistLocalState();
+        renderLiveScoreboard();
+        syncMatchToCloud(m);
       });
 
-      document.getElementById('quickServeFaultBtn').addEventListener('click', () => {
+      // Direkte Aufschlag-Buttons (1. Aufschlag Fehler / Doppelfehler, Ass, Service Winner)
+      document.getElementById('quickServeFaultBtn')?.addEventListener('click', () => {
         if (state.isSpectator) return;
         if (state.selectedServe === '1st') {
           state.selectedServe = '2nd';
           renderLiveScoreboard();
-          showToast('2. Aufschlag aktiv');
         } else {
           const m = getActiveMatch();
-          const returner = 1 - m.server;
+          const returner = 1 - (m.server === 1 ? 1 : 0);
           window.recordQuickPoint(returner, 'DoubleFault', 'Doppelfehler');
-          showToast('💥 Doppelfehler erfasst');
         }
       });
 
-      document.getElementById('quickAceBtn').addEventListener('click', () => {
+      document.getElementById('quickAceBtn')?.addEventListener('click', () => {
         if (state.isSpectator) return;
         const m = getActiveMatch();
-        window.recordQuickPoint(m.server, 'Ace', 'Ass');
+        window.recordQuickPoint(m.server === 1 ? 1 : 0, 'Ace', 'Ass');
       });
 
-      document.getElementById('quickSrvWinBtn').addEventListener('click', () => {
+      document.getElementById('quickSrvWinBtn')?.addEventListener('click', () => {
         if (state.isSpectator) return;
         const m = getActiveMatch();
-        window.recordQuickPoint(m.server, 'Winner', 'Service Winner');
+        window.recordQuickPoint(m.server === 1 ? 1 : 0, 'Winner', 'Service Winner');
       });
 
-      document.querySelectorAll('.modal-rally-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          state.selectedRally = btn.dataset.modalRally;
-          renderModalRallyButtons();
-        });
-      });
-
-      document.querySelectorAll('.modal-cat-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          window.setModalCategory(btn.dataset.modalCat);
-        });
-      });
-
-      document.getElementById('toggleServeBtn').addEventListener('click', () => {
+      // Undo
+      document.getElementById('undoPointBtn')?.addEventListener('click', () => {
         if (state.isSpectator) return;
         const m = getActiveMatch();
-        m.server = 1 - m.server;
-        commitMatchMutation(m);
-      });
-
-      document.getElementById('undoPointBtn').addEventListener('click', () => {
-        if (state.isSpectator) return;
-        const m = getActiveMatch();
-        if (m.points.length === 0) {
-          showToast('Keine Punkte zum Rückgängigmachen');
-          return;
-        }
+        if (m.points.length === 0) return;
         m.points.pop();
+        state.selectedServe = '1st';
         commitMatchMutation(m);
-        showToast('Letzter Punkt rückgängig gemacht');
+        showToast('↩️ Letzter Punkt rückgängig gemacht');
       });
 
-      document.getElementById('finishMatchBtn').addEventListener('click', () => {
+      // Match abschließen -> Analyse & direkter PDF-Report
+      document.getElementById('finishMatchBtn')?.addEventListener('click', () => {
+        if (state.isSpectator) return;
         const m = getActiveMatch();
         m.completed = true;
         commitMatchMutation(m);
         switchTab('analyse');
-        showToast('Match abgeschlossen & gespeichert');
+        generateAndPrintMatchReport();
       });
 
-      document.getElementById('shareLiveLinkBtn').addEventListener('click', async () => {
+      // Live-Link teilen
+      document.getElementById('shareLiveLinkBtn')?.addEventListener('click', async () => {
         const m = getActiveMatch();
-        if (!m.liveShareId) {
-          m.liveShareId = generateId('cp_live');
-          persistLocalState();
-        }
+        if (!m.liveShareId) m.liveShareId = generateId('cp_live');
         await syncMatchToCloud(m, true);
-        const shareKey = m.liveShareId || m.id;
-        const urlObj = new URL('live.html', window.location.href);
-        urlObj.searchParams.set('live', shareKey);
-        const shareUrl = urlObj.toString();
+
+        const baseUrl = window.location.href.split('?')[0].split('#')[0];
+        const livePageUrl = baseUrl.endsWith('.html')
+          ? baseUrl.replace(/[^/]+\.html$/, 'live.html')
+          : (baseUrl.endsWith('/') ? baseUrl + 'live.html' : baseUrl + '/live.html');
+        const fullShareUrl = `${livePageUrl}?live=${encodeURIComponent(m.liveShareId)}`;
 
         try {
-          if (navigator.clipboard && window.isSecureContext) {
-            await navigator.clipboard.writeText(shareUrl);
-            showToast('📡 Live-Link (live.html) kopiert!');
-          } else {
-            const tempInput = document.createElement('input');
-            tempInput.value = shareUrl;
-            document.body.appendChild(tempInput);
-            tempInput.select();
-            document.execCommand('copy');
-            document.body.removeChild(tempInput);
-            showToast('📡 Live-Link (live.html) kopiert!');
-          }
-        } catch (e) {
-          showToast('Live-Link bereit: ' + shareUrl, 5000);
+          await navigator.clipboard.writeText(fullShareUrl);
+          showToast('📡 Live-Link in Zwischenablage kopiert!');
+        } catch (_) {
+          const ta = document.createElement('textarea');
+          ta.value = fullShareUrl;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          showToast('📡 Live-Link kopiert!');
         }
       });
 
-      document.getElementById('openNoteModalBtn').addEventListener('click', () => {
+      // 2-Tap Modal Controls
+      document.getElementById('closeShotModalBtn')?.addEventListener('click', () => {
+        document.getElementById('shotSelectorModal').classList.add('hidden');
+      });
+      document.querySelectorAll('.modal-rally-btn').forEach(btn => {
+        btn.addEventListener('click', () => setModalRally(btn.dataset.modalRally));
+      });
+      document.querySelectorAll('.modal-cat-btn').forEach(btn => {
+        btn.addEventListener('click', () => setModalCategory(btn.dataset.modalCat));
+      });
+
+      // Coaching-Notizen Modal
+      const closeNoteModal = () => document.getElementById('noteModal').classList.add('hidden');
+      document.getElementById('openNoteModalBtn')?.addEventListener('click', () => {
         document.getElementById('noteModalTextarea').value = '';
         document.getElementById('noteModal').classList.remove('hidden');
         document.getElementById('noteModalTextarea').focus();
       });
-      const closeNote = () => document.getElementById('noteModal').classList.add('hidden');
-      document.getElementById('closeNoteModalBtn').addEventListener('click', closeNote);
-      document.getElementById('cancelNoteBtn').addEventListener('click', closeNote);
-      document.getElementById('saveNoteBtn').addEventListener('click', () => {
-        const text = document.getElementById('noteModalTextarea').value.trim();
-        if (!text) return;
+      document.getElementById('closeNoteModalBtn')?.addEventListener('click', closeNoteModal);
+      document.getElementById('cancelNoteBtn')?.addEventListener('click', closeNoteModal);
+      document.getElementById('saveNoteBtn')?.addEventListener('click', () => {
+        const txt = document.getElementById('noteModalTextarea').value.trim();
+        if (!txt) return;
         const m = getActiveMatch();
         m.notes.push({
           id: generateId('note'),
           afterPoint: m.points.length,
-          text,
+          text: txt,
           timestamp: new Date().toISOString()
         });
+        closeNoteModal();
         commitMatchMutation(m);
-        closeNote();
         showToast('📝 Coaching-Notiz gespeichert');
       });
 
-      document.getElementById('closeShotModalBtn').addEventListener('click', () => {
-        document.getElementById('shotSelectorModal').classList.add('hidden');
+      // Analyse: PDF & JSON Export
+      document.getElementById('printReportBtn')?.addEventListener('click', generateAndPrintMatchReport);
+      document.getElementById('exportJsonBtn')?.addEventListener('click', () => {
+        const m = getActiveMatch();
+        const clean = { ...m };
+        delete clean._snapshots;
+        const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `CourtPulse_${(m.players[0]?.name || 'P1')}_vs_${(m.players[1]?.name || 'P2')}.json`;
+        a.click();
       });
 
-      document.getElementById('playerProfileForm').addEventListener('submit', async (e) => {
+      // Spielerprofile Formular
+      document.getElementById('playerProfileForm')?.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const editId = document.getElementById('editPlayerIdInput').value;
         const name = document.getElementById('profileNameInput').value.trim();
         if (!name) return;
-        const editId = document.getElementById('editPlayerIdInput').value;
-        const profile = {
+        await savePlayerProfileToStorageAndCloud({
           id: editId || generateId('player'),
-          ownerUid: state.currentUser ? state.currentUser.uid : null,
           name,
           hand: document.getElementById('profileHandInput').value,
           backhand: document.getElementById('profileBackhandInput').value,
           club: document.getElementById('profileClubInput').value.trim()
-        };
-        await savePlayerProfileToStorageAndCloud(profile);
-        document.getElementById('playerProfileForm').reset();
+        });
         document.getElementById('editPlayerIdInput').value = '';
+        document.getElementById('playerProfileForm').reset();
         document.getElementById('savePlayerProfileBtn').textContent = '+ Profil speichern';
         document.getElementById('cancelEditPlayerBtn').classList.add('hidden');
         renderProfileDropdowns();
-        showToast('Spielerprofil gespeichert');
+        showToast('🎾 Spielerprofil gespeichert');
       });
 
-      document.getElementById('cancelEditPlayerBtn').addEventListener('click', () => {
-        document.getElementById('playerProfileForm').reset();
+      document.getElementById('cancelEditPlayerBtn')?.addEventListener('click', () => {
         document.getElementById('editPlayerIdInput').value = '';
+        document.getElementById('playerProfileForm').reset();
         document.getElementById('savePlayerProfileBtn').textContent = '+ Profil speichern';
         document.getElementById('cancelEditPlayerBtn').classList.add('hidden');
       });
 
-      const exportBtn = document.getElementById('exportJsonBtn');
-      if (exportBtn) {
-        exportBtn.addEventListener('click', () => {
-          const m = { ...getActiveMatch() };
-          delete m._snapshots;
-          const blob = new Blob([JSON.stringify(m, null, 2)], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `courtpulse_${(m.players[0]?.name || 'p1').replace(/\s+/g, '_')}_vs_${(m.players[1]?.name || 'p2').replace(/\s+/g, '_')}.json`;
-          a.click();
-          URL.revokeObjectURL(url);
-        });
-      }
-
-      document.getElementById('importJsonInput').addEventListener('change', (e) => {
-        const file = e.target.files && e.target.files[0];
+      // JSON Import im Archiv
+      document.getElementById('importJsonInput')?.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = (ev) => {
+        reader.onload = async () => {
           try {
-            const parsed = JSON.parse(ev.target.result);
+            const parsed = JSON.parse(String(reader.result || '{}'));
             const healed = healSingleMatch({
               ...parsed,
+              id: parsed.id || generateId('match'),
               ownerUid: state.currentUser ? state.currentUser.uid : null
             });
-            state.matches.unshift(healed);
             if (state.currentUser) state.cloudMatches.unshift(healed);
+            else state.matches.unshift(healed);
             state.activeMatchId = healed.id;
-            persistLocalState();
-            syncMatchToCloud(healed);
+            if (!state.currentUser) persistLocalState();
             renderAll();
-            switchTab('analyse');
-            showToast('Match erfolgreich importiert');
-          } catch (err) {
-            showToast('Ungültige JSON-Datei');
+            await syncMatchToCloud(healed, true);
+            showToast('📂 Match importiert');
+          } catch (_) {
+            showToast('❌ Ungültige JSON-Datei');
           }
         };
         reader.readAsText(file);
-        e.target.value = '';
       });
 
-      const authModal = document.getElementById('authModal');
-      const authErr = document.getElementById('authErrorMsg');
-
-      document.getElementById('openAuthModalBtn').addEventListener('click', () => {
-        authErr.classList.add('hidden');
-        authModal.classList.remove('hidden');
+      // Auth & Account-Menü Events
+      document.getElementById('openAuthModalBtn')?.addEventListener('click', () => {
+        document.getElementById('authModal').classList.remove('hidden');
       });
-      document.getElementById('closeAuthModalBtn').addEventListener('click', () => {
-        authModal.classList.add('hidden');
+      document.getElementById('closeAuthModalBtn')?.addEventListener('click', () => {
+        document.getElementById('authModal').classList.add('hidden');
       });
-
-      document.getElementById('authTabLogin').addEventListener('click', () => {
-        state.authMode = 'login';
-        document.getElementById('authTabLogin').className = 'py-1.5 rounded-lg text-xs font-extrabold bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs cursor-pointer';
-        document.getElementById('authTabRegister').className = 'py-1.5 rounded-lg text-xs font-extrabold text-slate-600 dark:text-slate-400 cursor-pointer';
-        document.getElementById('registerNameWrap').classList.add('hidden');
-        document.getElementById('emailAuthSubmitBtn').textContent = 'Anmelden';
-        authErr.classList.add('hidden');
-      });
-
-      document.getElementById('authTabRegister').addEventListener('click', () => {
-        state.authMode = 'register';
-        document.getElementById('authTabRegister').className = 'py-1.5 rounded-lg text-xs font-extrabold bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs cursor-pointer';
-        document.getElementById('authTabLogin').className = 'py-1.5 rounded-lg text-xs font-extrabold text-slate-600 dark:text-slate-400 cursor-pointer';
-        document.getElementById('registerNameWrap').classList.remove('hidden');
-        document.getElementById('emailAuthSubmitBtn').textContent = 'Konto erstellen';
-        authErr.classList.add('hidden');
-      });
-
-      document.getElementById('googleSignInBtn').addEventListener('click', async () => {
-        if (!firebaseAuth) return;
-        authErr.classList.add('hidden');
-        try {
-          const provider = new firebase.auth.GoogleAuthProvider();
-          await firebaseAuth.signInWithPopup(provider);
-          authModal.classList.add('hidden');
-          showToast('Erfolgreich mit Google angemeldet');
-        } catch (err) {
-          authErr.textContent = 'Google-Anmeldung fehlgeschlagen: ' + (err.message || err.code);
-          authErr.classList.remove('hidden');
-        }
-      });
-
-      document.getElementById('emailAuthForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        if (!firebaseAuth) return;
-        authErr.classList.add('hidden');
-        const email = document.getElementById('authEmailInput').value.trim();
-        const pass = document.getElementById('authPasswordInput').value;
-        const name = document.getElementById('authNameInput').value.trim();
-
-        try {
-          if (state.authMode === 'register') {
-            const cred = await firebaseAuth.createUserWithEmailAndPassword(email, pass);
-            if (name && cred.user) {
-              await cred.user.updateProfile({ displayName: name });
-            }
-            showToast('Konto erstellt & angemeldet');
-          } else {
-            await firebaseAuth.signInWithEmailAndPassword(email, pass);
-            showToast('Erfolgreich angemeldet');
-          }
-          authModal.classList.add('hidden');
-        } catch (err) {
-          authErr.textContent = err.message || 'Anmeldung fehlgeschlagen';
-          authErr.classList.remove('hidden');
-        }
-      });
-
-      document.getElementById('userAccountBtn').addEventListener('click', () => {
+      document.getElementById('userAccountBtn')?.addEventListener('click', () => {
         document.getElementById('userDropdownPanel').classList.toggle('hidden');
       });
-
-      document.getElementById('syncNowBtn').addEventListener('click', async () => {
+      document.getElementById('syncNowBtn')?.addEventListener('click', async () => {
         document.getElementById('userDropdownPanel').classList.add('hidden');
         await syncAllUserDataFromCloud();
-        showToast('Cloud-Synchronisation abgeschlossen');
+        showToast('🔄 Cloud-Daten synchronisiert');
       });
-
-      document.getElementById('openPlayersFromMenuBtn').addEventListener('click', () => {
+      document.getElementById('openPlayersFromMenuBtn')?.addEventListener('click', () => {
         document.getElementById('userDropdownPanel').classList.add('hidden');
         switchTab('players');
       });
-
-      document.getElementById('logoutBtn').addEventListener('click', async () => {
-        document.getElementById('userDropdownPanel').classList.add('hidden');
-        await flushPendingSyncMatches();
+      document.getElementById('logoutBtn')?.addEventListener('click', async () => {
         if (firebaseAuth) await firebaseAuth.signOut();
         showToast('Abgemeldet');
       });
 
-      window.addEventListener('online', () => {
-        flushPendingSyncMatches();
+      document.getElementById('authTabLogin')?.addEventListener('click', () => {
+        state.authMode = 'login';
+        document.getElementById('registerNameWrap').classList.add('hidden');
+        document.getElementById('emailAuthSubmitBtn').textContent = 'Anmelden';
+      });
+      document.getElementById('authTabRegister')?.addEventListener('click', () => {
+        state.authMode = 'register';
+        document.getElementById('registerNameWrap').classList.remove('hidden');
+        document.getElementById('emailAuthSubmitBtn').textContent = 'Konto erstellen';
       });
 
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          flushPendingSyncMatches();
+      document.getElementById('googleSignInBtn')?.addEventListener('click', async () => {
+        if (!firebaseAuth) return;
+        try {
+          const provider = new firebase.auth.GoogleAuthProvider();
+          await firebaseAuth.signInWithPopup(provider);
+          document.getElementById('authModal').classList.add('hidden');
+        } catch (err) {
+          const errEl = document.getElementById('authErrorMsg');
+          errEl.textContent = err.message;
+          errEl.classList.remove('hidden');
         }
       });
+
+      document.getElementById('emailAuthForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!firebaseAuth) return;
+        const email = document.getElementById('authEmailInput').value.trim();
+        const pass = document.getElementById('authPasswordInput').value;
+        const dispName = document.getElementById('authNameInput').value.trim();
+        const errEl = document.getElementById('authErrorMsg');
+        errEl.classList.add('hidden');
+        try {
+          if (state.authMode === 'register') {
+            const cred = await firebaseAuth.createUserWithEmailAndPassword(email, pass);
+            if (dispName && cred.user) await cred.user.updateProfile({ displayName: dispName });
+          } else {
+            await firebaseAuth.signInWithEmailAndPassword(email, pass);
+          }
+          document.getElementById('authModal').classList.add('hidden');
+        } catch (err) {
+          errEl.textContent = err.message;
+          errEl.classList.remove('hidden');
+        }
+      });
+
+      window.addEventListener('online', flushPendingSyncMatches);
     }
 
-    // =========================================================================
-    // 11. STARTUP
-    // =========================================================================
     function init() {
-      const savedTheme = localStorage.getItem(STORAGE_KEYS.THEME);
-      if (savedTheme === 'dark') {
+      if (localStorage.getItem(STORAGE_KEYS.THEME) === 'dark') {
         document.documentElement.classList.add('dark');
-        document.getElementById('themeIcon').textContent = '☀️';
+        const icon = document.getElementById('themeIcon');
+        if (icon) icon.textContent = '☀️';
       }
-
       loadAndHealStorage();
-      bindEvents();
       initFirebaseAuthSdk();
-
-      if (!checkSpectatorModeFromUrl()) {
-        renderAll();
-      }
+      bindEvents();
+      updateAuthUi();
+      renderAll();
+      switchTab('setup');
     }
 
     if (document.readyState === 'loading') {
